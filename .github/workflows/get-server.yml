@@ -1,0 +1,24 @@
+name: get-oracle-free-server
+on:
+  schedule: [{ cron: "*/5 * * * *" }]
+  workflow_dispatch: {}
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -q oci
+      - name: write Oracle credentials from secrets
+        env: { OCI_KEY: "${{ secrets.OCI_API_KEY }}", OCI_CFG: "${{ secrets.OCI_CONFIG }}" }
+        run: |
+          mkdir -p ~/.oci; printf '%s\n' "$OCI_KEY" > ~/.oci/key.pem; chmod 600 ~/.oci/key.pem
+          printf '%s\n' "$OCI_CFG" | sed "s#^key_file=.*#key_file=$HOME/.oci/key.pem#" > ~/.oci/config
+      - name: try to create the server (one round)
+        env: { OCI_CONFIG: "/home/runner/.oci/config", SSH_PUBKEY: "${{ secrets.SSH_PUBKEY }}", ONE_ROUND: "1" }
+        run: python get_free_server.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: server-ip, path: server_ip.txt, if-no-files-found: ignore }
