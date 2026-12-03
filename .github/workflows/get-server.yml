@@ -1,11 +1,13 @@
 name: get-oracle-free-server
 on:
-  schedule: [{ cron: "*/5 * * * *" }]
+  schedule: [{ cron: "17 * * * *" }]   # backup start, in case the chain ever breaks
   workflow_dispatch: {}
+concurrency: { group: get-server, cancel-in-progress: false }
+permissions: { actions: write, contents: read }
 jobs:
   try:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,9 +18,14 @@ jobs:
         run: |
           mkdir -p ~/.oci; printf '%s\n' "$OCI_KEY" > ~/.oci/key.pem; chmod 600 ~/.oci/key.pem
           printf '%s\n' "$OCI_CFG" | sed "s#^key_file=.*#key_file=$HOME/.oci/key.pem#" > ~/.oci/config
-      - name: try to create the server (one round)
-        env: { OCI_CONFIG: "/home/runner/.oci/config", SSH_PUBKEY: "${{ secrets.SSH_PUBKEY }}", ONE_ROUND: "1" }
-        run: python get_free_server.py
+      - name: keep trying every 90 s for ~5.6 hours
+        env: { OCI_CONFIG: "/home/runner/.oci/config", SSH_PUBKEY: "${{ secrets.SSH_PUBKEY }}", MAX_MINUTES: "335" }
+        run: python -u get_free_server.py
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: server-ip, path: server_ip.txt, if-no-files-found: ignore }
+      - name: start the next run unless the server exists
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if [ -s server_ip.txt ]; then echo "server ready: $(cat server_ip.txt)"; else gh workflow run get-server.yml --repo "$GITHUB_REPOSITORY"; fi

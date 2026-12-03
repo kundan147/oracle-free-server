@@ -10,6 +10,7 @@ cfg = oci.config.from_file(os.environ.get("OCI_CONFIG") or os.path.join(HERE, "o
 idc, vnc, cc = oci.identity.IdentityClient(cfg), oci.core.VirtualNetworkClient(cfg), oci.core.ComputeClient(cfg)
 NAME, OCPU, MEM, BOOT = "tricky-tank-server", 4, 24, 100
 SSH = (os.environ.get("SSH_PUBKEY") or open(os.path.join(HERE, "oracle_key.pub")).read()).strip()
+T0 = time.time()
 log = lambda *a: print(dt.datetime.now().strftime("%H:%M:%S"), *a, flush=True)
 
 def network():
@@ -84,7 +85,8 @@ if __name__ == "__main__":
                     else: raise
             if not inst:
                 if os.environ.get("ONE_ROUND"): log("no capacity this round"); sys.exit(0)
-                time.sleep(60)
+                if os.environ.get("MAX_MINUTES") and time.time() - T0 > 60 * float(os.environ["MAX_MINUTES"]): log("time box over, handing off to the next run"); sys.exit(0)
+                time.sleep(90)
     log("waiting for the server to start...")
     oci.wait_until(cc, cc.get_instance(inst.id), "lifecycle_state", "RUNNING", max_wait_seconds=1200)
     ip = public_ip(inst); log("SERVER READY", ip)
