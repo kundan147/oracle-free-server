@@ -1,5 +1,5 @@
-"""Keep trying to create the Always Free ARM server (VM.Standard.A1.Flex, 4 OCPU / 24 GB, Ubuntu 24.04) until Oracle
-has capacity. Creates the network (VCN, internet gateway, public subnet, open ports 22/80/443) once if missing.
+"""Keep trying to create the Always Free ARM server (VM.Standard.A1.Flex, Ubuntu 24.04) until Oracle has capacity.
+Step 1: launch a 2 OCPU / 12 GB server (easier to get). Step 2: keep trying to resize it to 4 OCPU / 24 GB (the free max). Creates the network (VCN, internet gateway, public subnet, open ports 22/80/443) once if missing.
 Run:  python get_free_server.py      (light: one API call per minute; stops by itself when the server exists)
 """
 import os, sys, time, datetime as dt
@@ -8,7 +8,8 @@ import oci
 HERE = os.path.dirname(os.path.abspath(__file__))
 cfg = oci.config.from_file(os.environ.get("OCI_CONFIG") or os.path.join(HERE, "oci_config")); TEN = cfg["tenancy"]
 idc, vnc, cc = oci.identity.IdentityClient(cfg), oci.core.VirtualNetworkClient(cfg), oci.core.ComputeClient(cfg)
-NAME, OCPU, MEM, BOOT = "tricky-tank-server", 4, 24, 100
+NAME, OCPU, MEM, BOOT = "tricky-tank-server", 2, 12, 100
+FULL_OCPU, FULL_MEM = 4, 24
 SSH = (os.environ.get("SSH_PUBKEY") or open(os.path.join(HERE, "oracle_key.pub")).read()).strip()
 T0 = time.time()
 log = lambda *a: print(dt.datetime.now().strftime("%H:%M:%S"), *a, flush=True)
@@ -62,8 +63,6 @@ def wait_auth():
 if __name__ == "__main__":
     wait_auth()
     inst = existing()
-    if inst and os.environ.get("ONE_ROUND"):
-        log("SERVER EXISTS", inst.lifecycle_state, public_ip(inst)); open(os.path.join(HERE, "server_ip.txt"), "w").write(public_ip(inst) or ""); sys.exit(0)
     if not inst:
         sub, img = network(), image_id()
         ads = [a.name for a in idc.list_availability_domains(TEN).data]
@@ -89,5 +88,24 @@ if __name__ == "__main__":
                 time.sleep(90)
     log("waiting for the server to start...")
     oci.wait_until(cc, cc.get_instance(inst.id), "lifecycle_state", "RUNNING", max_wait_seconds=1200)
-    ip = public_ip(inst); log("SERVER READY", ip)
-    open(os.path.join(HERE, "server_ip.txt"), "w").write(ip or "")
+    ip = public_ip(inst); log("SERVER READY", ip, "-", inst.shape_config.ocpus if inst.shape_config else "?", "OCPU")
+    open(os.path.join(HERE, "small_server_ip.txt"), "w").write(ip or "")
+    # step 2: grow to the full free size; the server keeps running (a short reboot happens when the resize succeeds)
+    n = 0
+    while True:
+        inst = cc.get_instance(inst.id).data
+        if inst.shape_config and inst.shape_config.ocpus >= FULL_OCPU:
+            log("FULL SIZE", inst.shape_config.ocpus, "OCPU", inst.shape_config.memory_in_gbs, "GB", ip)
+            open(os.path.join(HERE, "server_ip.txt"), "w").write(ip or ""); break
+        if inst.lifecycle_state == "RUNNING":
+            n += 1
+            try:
+                cc.update_instance(inst.id, oci.core.models.UpdateInstanceDetails(shape_config=oci.core.models.UpdateInstanceShapeConfigDetails(ocpus=FULL_OCPU, memory_in_gbs=FULL_MEM)))
+                log(f"RESIZE ACCEPTED on try {n}, waiting..."); time.sleep(120); continue
+            except oci.exceptions.ServiceError as e:
+                msg = (e.message or "")[:90]
+                if "capacity" in msg.lower() or e.status in (401, 409, 429, 500, 503): log(f"resize try {n}: {msg}")
+                else: raise
+        if os.environ.get("ONE_ROUND"): sys.exit(0)
+        if os.environ.get("MAX_MINUTES") and time.time() - T0 > 60 * float(os.environ["MAX_MINUTES"]): log("time box over, handing off to the next run"); sys.exit(0)
+        time.sleep(90)

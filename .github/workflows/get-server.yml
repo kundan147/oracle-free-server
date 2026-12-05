@@ -23,7 +23,7 @@ jobs:
         run: python -u get_free_server.py
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: server-ip, path: server_ip.txt, if-no-files-found: ignore }
+        with: { name: server-ip, path: "*server_ip.txt", if-no-files-found: ignore }
       - name: start the next run unless the server exists
         if: always()
         env: { GH_TOKEN: "${{ github.token }}" }
