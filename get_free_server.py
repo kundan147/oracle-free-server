@@ -1,5 +1,5 @@
 """Keep trying to create the Always Free ARM server (VM.Standard.A1.Flex, Ubuntu 24.04) until Oracle has capacity.
-Step 1: launch a 2 OCPU / 12 GB server (easier to get). Step 2: keep trying to resize it to 4 OCPU / 24 GB (the free max). Creates the network (VCN, internet gateway, public subnet, open ports 22/80/443) once if missing.
+Step 1: each round asks for 4 OCPU / 24 GB (the free max) first, then 2 OCPU / 12 GB (easier to get). Step 2: if it got the small one, keep trying to resize it to 4 OCPU / 24 GB. Creates the network (VCN, internet gateway, public subnet, open ports 22/80/443) once if missing.
 Run:  python get_free_server.py      (light: one API call per minute; stops by itself when the server exists)
 """
 import os, sys, time, datetime as dt
@@ -66,22 +66,25 @@ if __name__ == "__main__":
     if not inst:
         sub, img = network(), image_id()
         ads = [a.name for a in idc.list_availability_domains(TEN).data]
-        details = lambda ad: oci.core.models.LaunchInstanceDetails(
+        details = lambda ad, ocpu, mem: oci.core.models.LaunchInstanceDetails(
             compartment_id=TEN, availability_domain=ad, display_name=NAME, shape="VM.Standard.A1.Flex",
-            shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(ocpus=OCPU, memory_in_gbs=MEM),
+            shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(ocpus=ocpu, memory_in_gbs=mem),
             source_details=oci.core.models.InstanceSourceViaImageDetails(image_id=img, boot_volume_size_in_gbs=BOOT),
             create_vnic_details=oci.core.models.CreateVnicDetails(subnet_id=sub.id, assign_public_ip=True),
             metadata={"ssh_authorized_keys": SSH})
         n = 0
         while not inst:
             for ad in ads:
-                n += 1
-                try:
-                    inst = cc.launch_instance(details(ad)).data; log(f"LAUNCHED on try {n} in {ad}"); break
-                except oci.exceptions.ServiceError as e:
-                    msg = (e.message or "")[:90]
-                    if "capacity" in msg.lower() or e.status in (401, 429, 500, 503): log(f"try {n}: {msg}")
-                    else: raise
+                # full free size first; if Oracle has no room for it, ask for the smaller one in the same round
+                for ocpu, mem in ((FULL_OCPU, FULL_MEM), (OCPU, MEM)):
+                    n += 1
+                    try:
+                        inst = cc.launch_instance(details(ad, ocpu, mem)).data; log(f"LAUNCHED {ocpu} OCPU / {mem} GB on try {n} in {ad}"); break
+                    except oci.exceptions.ServiceError as e:
+                        msg = (e.message or "")[:90]
+                        if "capacity" in msg.lower() or e.status in (401, 429, 500, 503): log(f"try {n} ({ocpu} OCPU): {msg}")
+                        else: raise
+                if inst: break
             if not inst:
                 if os.environ.get("ONE_ROUND"): log("no capacity this round"); sys.exit(0)
                 if os.environ.get("MAX_MINUTES") and time.time() - T0 > 60 * float(os.environ["MAX_MINUTES"]): log("time box over, handing off to the next run"); sys.exit(0)
